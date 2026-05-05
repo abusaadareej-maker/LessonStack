@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">أريج</string>
+    <string name="login_title">تسجيل الدخول</string>
+    <string name="register_title">إنشاء حساب</string>
+    <string name="email">البريد الإلكتروني</string>
+    <string name="password">كلمة المرور</string>
+    <string name="login_action">دخول</string>
+    <string name="register_action">تسجيل</string>
+    <string name="no_account">ليس لديك حساب؟ أنشئ حساباً</string>
+    <string name="have_account">لديك حساب؟ سجّل الدخول</string>
+    <string name="first_name">الاسم</string>
+    <string name="last_name">اسم العائلة</string>
+    <string name="birth_date">تاريخ الميلاد</string>
+    <string name="phone">رقم الهاتف</string>
+    <string name="profile_photo">الصورة الشخصية</string>
+    <string name="pick_photo">اختيار صورة</string>
+    <string name="save_profile">حفظ البروفايل</string>
+    <string name="edit_profile">تعديل البروفايل</string>
+    <string name="logout">تسجيل الخروج</string>
+    <string name="welcome">مرحباً</string>
+    <string name="loading">جاري التحميل…</string>
+    <string name="error_generic">حدث خطأ، حاول مرة أخرى</string>
+</resources>
