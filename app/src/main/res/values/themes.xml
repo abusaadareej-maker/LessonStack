@@ -3,7 +3,7 @@
       سمة Material 3 بدون شريط أدوات افتراضي (الهيدر مخصص في المخططات).
       شريط الحالة شفاف؛ شكل دائري للصورة الرمزية (ShapeAppearanceOverlay.Avatar).
     -->
-    <style name="Base.Theme.MyApplication" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Base.Theme.Lessonstack" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorOnPrimary">@color/white</item>
         <item name="colorSecondary">@color/accent</item>
@@ -14,7 +14,7 @@
         <item name="android:fontFamily">sans-serif</item>
     </style>
 
-    <style name="Theme.MyApplication" parent="Base.Theme.MyApplication" />
+    <style name="Theme.Lessonstack" parent="Base.Theme.Lessonstack" />
 
     <style name="ShapeAppearanceOverlay.Avatar" parent="">
         <item name="cornerFamily">rounded</item>
