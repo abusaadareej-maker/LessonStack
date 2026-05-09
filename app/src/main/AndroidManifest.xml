@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  تعريف التطبيق: الأذونات، الأنشطة، وFileProvider لمشاركة ملفات الكاميرا/التسجيل مع رفع Appwrite.
+  LAUNCHER = الشاشة الرئيسية للدروس (HomeActivity). بقية الأنشطة غير مُصدّرة للتطبيقات الأخرى.
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- شبكة Appwrite؛ كاميرا وصوت لأحداث الموضوع (صورة/تسجيل). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="true"
@@ -13,8 +20,10 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
+
+        <!-- نقطة الدخول: قائمة المواضيع وأحداث كل موضوع. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.home.HomeActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -22,15 +31,30 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
         <activity
-            android:name=".LoginActivity"
+            android:name=".ui.auth.LoginActivity"
             android:exported="false" />
         <activity
-            android:name=".RegisterActivity"
+            android:name=".ui.auth.RegisterActivity"
             android:exported="false" />
         <activity
-            android:name=".ProfileEditActivity"
+            android:name=".ui.profile.ProfileViewActivity"
             android:exported="false" />
+        <activity
+            android:name=".ui.profile.ProfileEditActivity"
+            android:exported="false" />
+
+        <!-- مسارات الكاش المسموح تمريرها لـ Intent (صورة كاميرا، ملف صوت مؤقت). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

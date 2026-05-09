@@ -1,10 +1,12 @@
-package com.example.myapplication;
+package com.example.myapplication.session;
 
 import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * حفظ جلسة Appwrite (ملفات تعريف الارتباط) بين تشغيلات التطبيق.
+ * <p>تخزين بسيط لجلسة المستخدم بعد تسجيل الدخول: سلسلة الكوكي التي يتوقعها Appwrite في رؤوس الطلبات،
+ * مع {@code userId} و{@code email} للعرض والفلترة المحلية.</p>
+ * <p>لا يُخزَّن كلمة المرور. {@link #clear} تُستدعى عند تسجيل الخروج أو عند فشل التحقق من الجلسة.</p>
  */
 public final class AppwriteSessionStore {
 

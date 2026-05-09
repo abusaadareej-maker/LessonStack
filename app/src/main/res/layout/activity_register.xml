@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  شاشة إنشاء حساب: تمرير عمودي مع هيدر منحنٍ، بريد وكلمة مرور، زر تسجيل ورابط للعودة للدخول.
+  الحشوة السفلية للتمرير تُضبط برمجياً لشريط التنقل ولوحة المفاتيح.
+-->
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/registerScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/background_soft"
+    android:clipToPadding="false"
     android:fillViewport="true"
     android:layoutDirection="rtl"
     tools:context=".RegisterActivity">
@@ -16,8 +22,10 @@
         android:paddingBottom="32dp">
 
         <View
+            android:id="@+id/registerTopHeader"
             android:layout_width="match_parent"
-            android:layout_height="120dp"
+            android:layout_height="wrap_content"
+            android:minHeight="120dp"
             android:background="@drawable/bg_header_curve" />
 
         <TextView
@@ -45,40 +53,18 @@
                 android:orientation="vertical"
                 android:padding="20dp">
 
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="@string/first_name">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/regFirstName"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPersonName"
-                        android:maxLines="1" />
-                </com.google.android.material.textfield.TextInputLayout>
+                    android:layout_marginBottom="8dp"
+                    android:text="@string/register_hint_profile_later"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="14sp" />
 
                 <com.google.android.material.textfield.TextInputLayout
                     style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:hint="@string/last_name">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/regLastName"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPersonName"
-                        android:maxLines="1" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
                     android:hint="@string/email">
 
                     <com.google.android.material.textfield.TextInputEditText
@@ -86,21 +72,6 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:inputType="textEmailAddress"
-                        android:maxLines="1" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:hint="@string/phone">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/regPhone"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="phone"
                         android:maxLines="1" />
                 </com.google.android.material.textfield.TextInputLayout>
 

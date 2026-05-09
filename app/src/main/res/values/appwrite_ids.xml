@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  معرفات مجموعات Appwrite ($id) كسلاسل غير قابلة للترجمة — يقرأها AppWriteLink من الموارد.
+-->
+<resources>
+    <!--
+      Collection ID ($id) لمجموعة البروفايل. إن لم توجد، يحاول التطبيق إنشاءها عبر API (يحتاج مفتاحاً بصلاحيات databases).
+      غيّر القيمة إن كنت تستخدم مجموعة موجودة مسبقاً بمعرّف آخر.
+    -->
+    <string name="appwrite_user_profiles_collection_id" translatable="false">profile</string>
+    <!-- جدول المواضيع (مستند لكل موضوع، يحتوي userId + sortOrder) -->
+    <string name="appwrite_lesson_subjects_collection_id" translatable="false">lesson_subjects</string>
+    <!-- جدول أحداث الموضوع (نص/صورة/ملاحظة/صوت) مربوط بـ subjectId -->
+    <string name="appwrite_subject_activities_collection_id" translatable="false">subject_activities</string>
+</resources>

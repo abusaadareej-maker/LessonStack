@@ -1,5 +1,11 @@
-package com.example.myapplication;
+package com.example.myapplication.ui.auth;
 
+
+import com.example.myapplication.R;
+import com.example.myapplication.data.AppWriteLink;
+import com.example.myapplication.session.AppwriteSessionStore;
+import com.example.myapplication.ui.SystemUiHelper;
+import com.example.myapplication.ui.home.HomeActivity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
@@ -19,13 +25,13 @@ import com.google.android.material.textfield.TextInputEditText;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * إنشاء حساب جديد في Appwrite ثم تسجيل الدخول التلقائي وحفظ الجلسة؛ الانتقال إلى الشاشة الرئيسية عند النجاح.
+ */
 public class RegisterActivity extends AppCompatActivity {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private TextInputEditText firstName;
-    private TextInputEditText lastName;
     private TextInputEditText email;
-    private TextInputEditText phone;
     private TextInputEditText password;
     private ProgressBar progress;
 
@@ -33,18 +39,24 @@ public class RegisterActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        SystemUiHelper.applyLessonStackSystemBars(this);
         setContentView(R.layout.activity_register);
-        View root = findViewById(android.R.id.content);
-        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
-            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+        // التمرير: حشوة سفلية = الأكبر بين شريط التنقل ولوحة المفاتيح حتى يبقى زر التسجيل ظاهرًا.
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.registerScroll), (v, insets) -> {
+            int bottom = Math.max(
+                    insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom,
+                    insets.getInsets(WindowInsetsCompat.Type.ime()).bottom);
+            v.setPadding(0, 0, 0, bottom);
+            return insets;
+        });
+        // الهيدر العلوي: حشوة = شريط الحالة فقط.
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.registerTopHeader), (v, insets) -> {
+            int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            v.setPadding(0, top, 0, 0);
             return insets;
         });
 
-        firstName = findViewById(R.id.regFirstName);
-        lastName = findViewById(R.id.regLastName);
         email = findViewById(R.id.regEmail);
-        phone = findViewById(R.id.regPhone);
         password = findViewById(R.id.regPassword);
         progress = findViewById(R.id.regProgress);
 
@@ -52,17 +64,18 @@ public class RegisterActivity extends AppCompatActivity {
         findViewById(R.id.btnGoLogin).setOnClickListener(v -> finish());
     }
 
+    /**
+     * إنشاء حساب ثم تسجيل دخول فوري بنفس البيانات؛ الجلسة تُحفظ مثل {@link LoginActivity}.
+     * مستند البروفايل في قاعدة البيانات يُؤجَّل حتى أول حفظ من {@link com.example.myapplication.ui.profile.ProfileEditActivity}.
+     */
     private void register() {
-        String fn = text(firstName);
-        String ln = text(lastName);
         String em = text(email);
-        String ph = text(phone);
         String pw = text(password);
-        if (fn.isEmpty() || ln.isEmpty() || em.isEmpty() || pw.isEmpty()) {
-            Snackbar.make(findViewById(android.R.id.content), "أكمل الحقول المطلوبة", Snackbar.LENGTH_LONG).show();
+        if (em.isEmpty() || pw.isEmpty()) {
+            Snackbar.make(findViewById(android.R.id.content), "أدخل البريد وكلمة المرور", Snackbar.LENGTH_LONG).show();
             return;
         }
-        String displayName = (fn + " " + ln).trim();
+        String displayName = displayNameFromEmail(em);
         progress.setVisibility(View.VISIBLE);
         io.execute(() -> {
             AppWriteLink link = new AppWriteLink(getApplicationContext());
@@ -85,21 +98,29 @@ public class RegisterActivity extends AppCompatActivity {
                 });
                 return;
             }
-            UserProfile profile = new UserProfile();
-            profile.firstName = fn;
-            profile.lastName = ln;
-            profile.email = em;
-            profile.phone = ph;
-            link.upsertUserProfile(login.data.userId, profile);
+            // لا نُنشئ مستند البروفايل هنا؛ يُنشأ عند أول «حفظ» من شاشة التعديل لتجنب أخطاء المخطط دون تسجيل في Logcat.
             runOnUiThread(() -> {
                 progress.setVisibility(View.GONE);
                 AppwriteSessionStore.save(this, link.getSessionCookie(), login.data.userId, em);
-                startActivity(new Intent(this, MainActivity.class));
+                startActivity(new Intent(this, HomeActivity.class));
                 finish();
             });
         });
     }
 
+    /** اسم عرض بسيط لـ Appwrite (حقل name) مأخوذ من جزء البريد قبل @. */
+    private static String displayNameFromEmail(String email) {
+        if (email == null) {
+            return "";
+        }
+        int at = email.indexOf('@');
+        if (at <= 0) {
+            return email.trim();
+        }
+        return email.substring(0, at).trim();
+    }
+
+    /** نص الحقل بعد trim (نفس منطق شاشة الدخول). */
     private static String text(TextInputEditText e) {
         if (e.getText() == null) {
             return "";

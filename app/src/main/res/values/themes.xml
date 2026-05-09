@@ -1,11 +1,16 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      سمة Material 3 بدون شريط أدوات افتراضي (الهيدر مخصص في المخططات).
+      شريط الحالة شفاف؛ شكل دائري للصورة الرمزية (ShapeAppearanceOverlay.Avatar).
+    -->
     <style name="Base.Theme.MyApplication" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorOnPrimary">@color/white</item>
         <item name="colorSecondary">@color/accent</item>
-        <item name="android:statusBarColor">@color/primary_dark</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@color/background_soft</item>
         <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds" tools:targetApi="l">true</item>
         <item name="android:fontFamily">sans-serif</item>
     </style>
 

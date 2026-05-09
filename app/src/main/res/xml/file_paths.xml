@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  مسارات FileProvider: مجلد الكاش بالكامل (صور التقاط، تسجيلات m4a مؤقتة) ليُشار إليها بـ content://.
+-->
+<paths>
+    <cache-path name="capture" path="." />
+</paths>

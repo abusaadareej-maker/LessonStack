@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  لوحة ألوان التطبيق: أساسي أخضر مزرق، ذهبي للتمييز، خلفية فاتحة، ولون خلفية «ورق المحادثة» للأحداث.
+-->
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
@@ -9,4 +12,5 @@
     <color name="background_soft">#F5FAF9</color>
     <color name="outline_soft">#B8D4D1</color>
     <color name="text_secondary">#5A6F6D</color>
+    <color name="chat_wallpaper">#ECE5DD</color>
 </resources>

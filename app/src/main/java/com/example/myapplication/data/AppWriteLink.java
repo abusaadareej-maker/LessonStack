@@ -1,27 +1,54 @@
-package com.example.myapplication;
+package com.example.myapplication.data;
 
+
+import com.example.myapplication.R;
+import com.example.myapplication.model.LessonSubject;
+import com.example.myapplication.model.SubjectActivityEntry;
+import com.example.myapplication.model.UserProfile;
 import android.content.Context;
+import android.util.Log;
 
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonArray;
 import com.google.gson.reflect.TypeToken;
 import java.lang.reflect.Type;
 
 /**
- * طبقة الوصول إلى البيانات - طبقة وسيطة عامة للتطبيق مع Appwrite
- * 
- * هذا الكلاس يوفر واجهة موحدة وسهلة لإدارة:
- * - قواعد البيانات والمستندات
- * - المستخدمين والمصادقة  
- * - الملفات والتخزين
- * 
- * يمكن لأي مطور استخدام هذا الكلاس لإدارة البيانات بسهولة
+ * <h2>طبقة الوصول إلى Appwrite (REST)</h2>
+ * <p>
+ * هذا الكلاس يجمع كل استدعاءات HTTP إلى واجهة Appwrite v1: قواعد البيانات، التخزين، إنشاء الجلسات، والحساب.
+ * لا يستخدم SDK رسميًا؛ يعتمد على {@link java.net.HttpURLConnection} مع رؤوس {@code X-Appwrite-Project}
+ * و{@code X-Appwrite-Key} للعمليات التي تسمح بمفتاح الخادم، وعلى {@code Cookie} لجلسة المستخدم بعد تسجيل الدخول.
+ * </p>
+ *
+ * <h3>نمط النتائج</h3>
+ * <p>
+ * معظم العمليات تعيد {@link OperationResult} حيث {@code success} يبيّن النجاح، و{@code data} الحمولة،
+ * و{@code message} نص الخطأ أو التوضيح عند الفشل — لتعرضه الواجهة أو تُسجَّل في السجل.
+ * </p>
+ *
+ * <h3>«lessonstack» (الدروس)</h3>
+ * <p>
+ * مجموعتان: مواضيع ({@code lesson_subjects}) وأحداث لكل موضوع ({@code subject_activities})؛
+ * تُنشآن تلقائيًا عند الحاجة عبر {@link #ensureLessonstackCollections()}. استعلامات القائمة تُمرَّر كمعاملات
+ * {@code queries[]} بصيغة JSON (مثل {@code Query.equal}) كما تتوقع وثائق Appwrite.
+ * </p>
+ *
+ * <h3>البروفايل</h3>
+ * <p>
+ * معرف مجموعة البروفايل يُقرأ من الموارد وقد يُحلّ أو يُكتشف تلقائيًا إن اختلف عن المخطط في الخادم.
+ * </p>
  */
 public class AppWriteLink {
     
@@ -34,12 +61,15 @@ public class AppWriteLink {
     private static final String MAIN_DATABASE_ID = "69107dac00069bc218a9"; //
     private static final String MAIN_STORAGE_BUCKET_ID = "69107dd8000e8b54f205"; //
 
-    /**
-     * معرّف مجموعة Appwrite ($id) لجدول بيانات البروفايل.
-     * أنشئ في لوحة التحكم collection باسم user_profiles والحقول:
-     * firstName, lastName, birthDate, email, phone, avatarFileId (كلها string).
-     */
-    public static final String USER_PROFILES_COLLECTION_ID = "user_profiles";
+    /** القيمة من {@code R.string.appwrite_user_profiles_collection_id} (قد لا تطابق $id الحقيقي في Appwrite). */
+    private final String userProfilesCollectionIdConfigured;
+    /** معرف المجموعة بعد التحقق أو الاكتشاف التلقائي؛ يُخزَّن لمرة واحدة لكل كائن {@link AppWriteLink}. */
+    private volatile String userProfilesCollectionIdResolved;
+    private final Object profilesCollectionLock = new Object();
+    private volatile boolean attemptedAutoCreateProfileCollection = false;
+
+    /** مفتاح في {@code GET /account} → {@code prefs} لحفظ رقم الهاتف المُدخل عند التسجيل (لأن إنشاء الحساب لا يضيف phone في Auth). */
+    private static final String ACCOUNT_PREFS_CONTACT_PHONE = "app_contact_phone";
 
     
     // === متغيرات حالة الجلسة ===
@@ -51,6 +81,9 @@ public class AppWriteLink {
     private Context context;
     private Gson gson;
 
+    /** آخر رسالة خطأ من إنشاء/تحديث مستند (للعرض في الواجهة أو Logcat). */
+    private volatile String lastDatabaseWriteError = "";
+
     private static String getApiKey() {
         return API_KEY == null ? "" : API_KEY.trim();
     }
@@ -60,9 +93,12 @@ public class AppWriteLink {
      * @param context تطبيق أندرويد للحصول على الأذونات والموارد
      */
     public AppWriteLink(Context context) {
-        this.context = context;
+        Context app = context.getApplicationContext();
+        this.context = app;
         this.gson = new Gson();
-        
+        String cid = app.getString(R.string.appwrite_user_profiles_collection_id).trim();
+        this.userProfilesCollectionIdConfigured = cid.isEmpty() ? "user_profiles" : cid;
+        this.userProfilesCollectionIdResolved = null;
     }
     
     /**
@@ -444,7 +480,13 @@ public class AppWriteLink {
                 u.lastName = parts.length > 1 ? parts[1] : "";
             }
             if (root.has("phone") && !root.get("phone").isJsonNull()) {
-                u.phone = root.get("phone").getAsString();
+                JsonElement phEl = root.get("phone");
+                if (phEl.isJsonPrimitive()) {
+                    u.phone = phEl.getAsString().trim();
+                }
+            }
+            if (isBlank(u.phone)) {
+                u.phone = readAccountPrefsString(root, ACCOUNT_PREFS_CONTACT_PHONE);
             }
             currentUserId = u.userId;
             currentUserEmail = u.email;
@@ -454,67 +496,426 @@ public class AppWriteLink {
         }
     }
 
+    private static String readAccountPrefsString(JsonObject accountRoot, String key) {
+        if (accountRoot == null || key == null || !accountRoot.has("prefs")
+                || !accountRoot.get("prefs").isJsonObject()) {
+            return "";
+        }
+        return safeStringField(accountRoot.getAsJsonObject("prefs"), key);
+    }
+
+    /**
+     * يدمج رقم الهاتف في تفضيلات الحساب بعد تسجيل الدخول، دون مسح بقية {@code prefs}.
+     * يُستدعى بعد التسجيل/الدخول حتى يظهر الرقم في التعديل عبر {@link #getCurrentAccount()}.
+     */
+    public void mergeContactPhoneIntoAccountPrefs(String phone) {
+        if (isBlank(phone) || isBlank(sessionCookie)) {
+            return;
+        }
+        try {
+            URL urlGet = new URL(BASE_URL + "/account");
+            HttpURLConnection get = (HttpURLConnection) urlGet.openConnection();
+            get.setRequestMethod("GET");
+            get.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            get.setRequestProperty("Cookie", sessionCookie);
+            get.setConnectTimeout(10000);
+            get.setReadTimeout(10000);
+            if (get.getResponseCode() != 200) {
+                return;
+            }
+            String json = readAllStream(get.getInputStream());
+            JsonObject root = gson.fromJson(json, JsonObject.class);
+            JsonObject prefs = new JsonObject();
+            if (root != null && root.has("prefs") && root.get("prefs").isJsonObject()) {
+                JsonObject existing = root.getAsJsonObject("prefs");
+                for (Map.Entry<String, JsonElement> e : existing.entrySet()) {
+                    prefs.add(e.getKey(), e.getValue());
+                }
+            }
+            prefs.addProperty(ACCOUNT_PREFS_CONTACT_PHONE, phone.trim());
+
+            URL urlPatch = new URL(BASE_URL + "/account/prefs");
+            HttpURLConnection patch = (HttpURLConnection) urlPatch.openConnection();
+            patch.setRequestMethod("PATCH");
+            patch.setRequestProperty("Content-Type", "application/json");
+            patch.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            patch.setRequestProperty("Cookie", sessionCookie);
+            patch.setConnectTimeout(10000);
+            patch.setReadTimeout(10000);
+            patch.setDoOutput(true);
+            JsonObject body = new JsonObject();
+            body.add("prefs", prefs);
+            byte[] bytes = gson.toJson(body).getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = patch.getOutputStream()) {
+                os.write(bytes);
+            }
+            patch.getResponseCode();
+        } catch (Exception ignored) {
+        }
+    }
+
     private UserProfile parseUserProfileFromDocumentJson(String json) {
         UserProfile p = new UserProfile();
         if (json == null || json.isEmpty()) {
             return p;
         }
-        JsonObject root = gson.fromJson(json, JsonObject.class);
-        if (root == null) {
-            return p;
+        try {
+            JsonObject root = gson.fromJson(json, JsonObject.class);
+            if (root == null) {
+                return p;
+            }
+            JsonObject attrs = extractDocumentPayloadObject(root);
+            p.firstName = coalesceString(attrs, root, "firstName", "first_name");
+            p.lastName = coalesceString(attrs, root, "lastName", "last_name");
+            p.birthDate = coalesceString(attrs, root, "birthDate", "birth_date");
+            p.email = coalesceString(attrs, root, "email");
+            p.phone = coalesceString(attrs, root, "phone", "mobile", "phone_number", "phoneNumber");
+            p.avatarFileId = coalesceString(attrs, root, "avatarFileId", "avatar_file_id");
+            p.imageUrl = coalesceString(attrs, root, "imageUrl", "image_url");
+            p.age = coalesceIntField(attrs, root, "age", 0);
+        } catch (Exception ignored) {
         }
-        JsonObject attrs = root;
-        if (root.has("data") && root.get("data").isJsonObject()) {
-            attrs = root.getAsJsonObject("data");
-        }
-        copyDocString(attrs, "firstName", p);
-        copyDocString(attrs, "lastName", p);
-        copyDocString(attrs, "birthDate", p);
-        copyDocString(attrs, "email", p);
-        copyDocString(attrs, "phone", p);
-        copyDocString(attrs, "avatarFileId", p);
         return p;
     }
 
-    private static void copyDocString(JsonObject root, String key, UserProfile p) {
-        if (!root.has(key) || root.get(key).isJsonNull()) {
+    /**
+     * يستخرج كائن الحقول من رد REST لمستند Appwrite (جذر أو data ككائن أو كنص JSON).
+     */
+    private static JsonObject extractDocumentPayloadObject(JsonObject root) {
+        if (root == null || !root.has("data") || root.get("data").isJsonNull()) {
+            return root;
+        }
+        JsonElement dataEl = root.get("data");
+        if (dataEl.isJsonObject()) {
+            return dataEl.getAsJsonObject();
+        }
+        if (dataEl.isJsonPrimitive() && dataEl.getAsJsonPrimitive().isString()) {
+            try {
+                JsonElement inner = JsonParser.parseString(dataEl.getAsString());
+                if (inner != null && inner.isJsonObject()) {
+                    return inner.getAsJsonObject();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return root;
+    }
+
+    private static String coalesceString(JsonObject attrs, JsonObject root, String... keys) {
+        for (String key : keys) {
+            String v = safeStringField(attrs, key);
+            if (!v.isEmpty()) {
+                return v;
+            }
+        }
+        for (String key : keys) {
+            String v = safeStringField(root, key);
+            if (!v.isEmpty()) {
+                return v;
+            }
+        }
+        return "";
+    }
+
+    private static String safeStringField(JsonObject o, String key) {
+        if (o == null || key == null || !o.has(key) || o.get(key).isJsonNull()) {
+            return "";
+        }
+        JsonElement el = o.get(key);
+        if (!el.isJsonPrimitive()) {
+            return "";
+        }
+        return el.getAsString().trim();
+    }
+
+    private static int coalesceIntField(JsonObject attrs, JsonObject root, String key, int defaultVal) {
+        for (JsonObject o : new JsonObject[]{attrs, root}) {
+            if (o == null || !o.has(key) || o.get(key).isJsonNull()) {
+                continue;
+            }
+            JsonElement el = o.get(key);
+            try {
+                if (el.isJsonPrimitive()) {
+                    return el.getAsInt();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return defaultVal;
+    }
+
+    /**
+     * يملأ حقول {@link UserProfile} الفارغة من {@link #getCurrentAccount()} عند وجود جلسة صالحة.
+     * يُستخدم عند غياب مستند البروفايل أو فشل جزء من التحليل.
+     */
+    public void applyAccountDefaultsToProfileIfMissing(UserProfile p) {
+        if (p == null) {
             return;
         }
-        String v = root.get(key).getAsString();
-        switch (key) {
-            case "firstName":
-                p.firstName = v;
-                break;
-            case "lastName":
-                p.lastName = v;
-                break;
-            case "birthDate":
-                p.birthDate = v;
-                break;
-            case "email":
-                p.email = v;
-                break;
-            case "phone":
-                p.phone = v;
-                break;
-            case "avatarFileId":
-                p.avatarFileId = v;
-                break;
-            default:
-                break;
+        try {
+            OperationResult<UserData> acc = getCurrentAccount();
+            if (!acc.success || acc.data == null) {
+                return;
+            }
+            UserData u = acc.data;
+            if (isBlank(p.firstName) && !isBlank(u.firstName)) {
+                p.firstName = u.firstName.trim();
+            }
+            if (isBlank(p.lastName) && !isBlank(u.lastName)) {
+                p.lastName = u.lastName.trim();
+            }
+            if (isBlank(p.email) && !isBlank(u.email)) {
+                p.email = u.email.trim();
+            }
+            if (isBlank(p.phone) && !isBlank(u.phone)) {
+                p.phone = u.phone.trim();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
+    }
+
+    private void invalidateProfilesCollectionCache() {
+        synchronized (profilesCollectionLock) {
+            userProfilesCollectionIdResolved = null;
+        }
+        attemptedAutoCreateProfileCollection = false;
+    }
+
+    /**
+     * معرف مجموعة البروفايل في REST: من الموارد، أو GET metadata، أو جرد المجموعات واختيار مناسب.
+     */
+    private String profilesCollectionId() {
+        synchronized (profilesCollectionLock) {
+            if (userProfilesCollectionIdResolved != null) {
+                return userProfilesCollectionIdResolved;
+            }
+            String cfg = userProfilesCollectionIdConfigured;
+            if (collectionMetadataExists(cfg)) {
+                userProfilesCollectionIdResolved = cfg;
+                return cfg;
+            }
+            String discovered = listCollectionsAndPickProfileTable();
+            if (discovered != null && collectionMetadataExists(discovered)) {
+                userProfilesCollectionIdResolved = discovered;
+                Log.i(TAG, "تم اختيار مجموعة البروفايل تلقائياً: $id=" + discovered
+                        + " (القيمة في appwrite_ids.xml كانت: \"" + cfg + "\")");
+                return discovered;
+            }
+            if (discovered == null) {
+                Log.w(TAG, "لم يُعثر على مجموعة بروفايل تلقائياً؛ عيّن appwrite_user_profiles_collection_id أو سمّ مجموعة بـ user_profiles أو باسم يحتوي profile.");
+            } else {
+                Log.w(TAG, "المجموعة المقترحة غير صالحة على الخادم: " + discovered);
+            }
+            if (!collectionMetadataExists(cfg) && !attemptedAutoCreateProfileCollection) {
+                attemptedAutoCreateProfileCollection = true;
+                if (tryCreateUserProfilesCollection(cfg)) {
+                    userProfilesCollectionIdResolved = cfg;
+                    Log.i(TAG, "تم إنشاء مجموعة البروفايل على Appwrite: " + cfg);
+                    return cfg;
+                }
+                Log.w(TAG, "لم يُنشأ جدول البروفايل تلقائياً (تحقق من صلاحيات مفتاح API: databases.write). أنشئ المجموعة يدوياً أو عدّل appwrite_ids.xml.");
+            }
+            // لا نخزّن cfg إن لم يثبت وجودها — سيُعاد الجرد في الطلب التالي.
+            return cfg;
         }
     }
 
     /**
-     * جلب مستند البروفايل من جدول user_profiles حيث معرف المستند = معرف المستخدم.
+     * ينشئ مجموعة + حقول بروفايل اختيارية عبر REST إن لم تكن موجودة.
+     * يحتاج مفتاح API بصلاحيات إنشاء مجموعات وسمات في قاعدة البيانات.
+     */
+    private boolean tryCreateUserProfilesCollection(String collectionId) {
+        if (collectionId == null || collectionId.isEmpty()) {
+            return false;
+        }
+        if (collectionMetadataExists(collectionId)) {
+            return true;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            conn.setRequestProperty("X-Appwrite-Key", getApiKey());
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(20000);
+            conn.setDoOutput(true);
+            JsonObject body = new JsonObject();
+            body.addProperty("collectionId", collectionId);
+            body.addProperty("name", "Profiles");
+            body.addProperty("documentSecurity", false);
+            body.addProperty("enabled", true);
+            JsonArray perms = new JsonArray();
+            perms.add("read(\"any\")");
+            perms.add("create(\"any\")");
+            perms.add("update(\"any\")");
+            perms.add("delete(\"any\")");
+            body.add("permissions", perms);
+            byte[] bytes = gson.toJson(body).getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+            int code = conn.getResponseCode();
+            if (code != 200 && code != 201) {
+                if (code == 409) {
+                    return collectionMetadataExists(collectionId);
+                }
+                Log.e(TAG, "إنشاء مجموعة البروفايل HTTP " + code + ": " + readErrorResponse(conn));
+                return collectionMetadataExists(collectionId);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "tryCreateUserProfilesCollection POST", e);
+            return collectionMetadataExists(collectionId);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        String[] attrs = {
+                "firstName:string:false:n",
+                "lastName:string:false:n",
+                "birthDate:string:false:n",
+                "email:string:false:n",
+                "phone:string:false:n",
+                "avatarFileId:string:false:n",
+                "imageUrl:url:false:n",
+                "age:integer:false:n"
+        };
+        for (String a : attrs) {
+            createAttribute(collectionId, a, collectionId);
+        }
+        try {
+            Thread.sleep(3500);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        boolean ok = collectionMetadataExists(collectionId);
+        if (!ok) {
+            Log.w(TAG, "المجموعة أُنشئت لكن التحقق لاحقاً فشل؛ قد تكون السمات ما زالت تُبنى في Appwrite.");
+        }
+        return ok;
+    }
+
+    private static boolean collectionMetadataExists(String collectionId) {
+        if (collectionId == null || collectionId.isEmpty()) {
+            return false;
+        }
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections/" + collectionId);
+            c = (HttpURLConnection) url.openConnection();
+            c.setRequestMethod("GET");
+            c.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            c.setRequestProperty("X-Appwrite-Key", getApiKey());
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            return c.getResponseCode() == 200;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) {
+                c.disconnect();
+            }
+        }
+    }
+
+    private String listCollectionsAndPickProfileTable() {
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections");
+            c = (HttpURLConnection) url.openConnection();
+            c.setRequestMethod("GET");
+            c.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            c.setRequestProperty("X-Appwrite-Key", getApiKey());
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            int code = c.getResponseCode();
+            if (code != 200) {
+                Log.e(TAG, "listCollections HTTP " + code + ": " + readErrorResponse(c));
+                return null;
+            }
+            String json = readAllStream(c.getInputStream());
+            JsonObject root = gson.fromJson(json, JsonObject.class);
+            if (root == null || !root.has("collections") || !root.get("collections").isJsonArray()) {
+                return null;
+            }
+            JsonArray arr = root.getAsJsonArray("collections");
+            StringBuilder logCols = new StringBuilder();
+            List<String> ids = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            for (JsonElement el : arr) {
+                if (!el.isJsonObject()) {
+                    continue;
+                }
+                JsonObject o = el.getAsJsonObject();
+                String id = jsonStringField(o, "$id");
+                String name = jsonStringField(o, "name");
+                ids.add(id);
+                names.add(name);
+                logCols.append("\n  $id=").append(id).append("  name=").append(name);
+            }
+            Log.i(TAG, "مجموعات قاعدة البيانات " + MAIN_DATABASE_ID + ":" + logCols);
+
+            String cfg = userProfilesCollectionIdConfigured;
+            for (int i = 0; i < ids.size(); i++) {
+                if (cfg.equals(ids.get(i))) {
+                    return ids.get(i);
+                }
+            }
+            for (int i = 0; i < names.size(); i++) {
+                if ("user_profiles".equalsIgnoreCase(names.get(i).trim())) {
+                    return ids.get(i);
+                }
+            }
+            for (int i = 0; i < names.size(); i++) {
+                String n = names.get(i).toLowerCase(Locale.US);
+                if (n.contains("profile") || n.contains("بروف")) {
+                    return ids.get(i);
+                }
+            }
+            Log.w(TAG, "لم تُطابق أي مجموعة قواعد البروفايل؛ عيّن appwrite_user_profiles_collection_id يدوياً ($id الصحيح من Appwrite).");
+        } catch (Exception e) {
+            Log.e(TAG, "listCollectionsAndPickProfileTable", e);
+        } finally {
+            if (c != null) {
+                c.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private static String jsonStringField(JsonObject o, String key) {
+        if (o == null || !o.has(key) || o.get(key).isJsonNull()) {
+            return "";
+        }
+        JsonElement el = o.get(key);
+        if (!el.isJsonPrimitive()) {
+            return "";
+        }
+        return el.getAsString().trim();
+    }
+
+    /**
+     * جلب مستند البروفايل حيث معرف المستند = معرف المستخدم.
      */
     public OperationResult<UserProfile> fetchUserProfile(String userId) {
+        return fetchUserProfile(userId, true);
+    }
+
+    private OperationResult<UserProfile> fetchUserProfile(String userId, boolean mayRetryAfterCollectionFix) {
         try {
             if (userId == null || userId.isEmpty()) {
                 return new OperationResult<>(false, "معرف المستخدم فارغ");
             }
+            String col = profilesCollectionId();
             URL url = new URL(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections/"
-                    + USER_PROFILES_COLLECTION_ID + "/documents/" + userId);
+                    + col + "/documents/" + userId);
             HttpURLConnection connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
@@ -523,6 +924,11 @@ public class AppWriteLink {
             connection.setReadTimeout(10000);
             int code = connection.getResponseCode();
             if (code == 404) {
+                String err = readErrorResponse(connection);
+                if (mayRetryAfterCollectionFix && err != null && err.contains("collection_not_found")) {
+                    invalidateProfilesCollectionCache();
+                    return fetchUserProfile(userId, false);
+                }
                 return new OperationResult<>(true, "__missing__", new UserProfile());
             }
             if (code != 200) {
@@ -537,6 +943,13 @@ public class AppWriteLink {
     }
 
     private boolean patchDocument(String collectionId, String documentId, Map<String, Object> data) {
+        return patchDocument(collectionId, documentId, data, true);
+    }
+
+    /**
+     * @param logFailures إن كان false لا يُسجَّل Log.e عند فشل HTTP (مثلاً حقل اختياري غير موجود في المخطط).
+     */
+    private boolean patchDocument(String collectionId, String documentId, Map<String, Object> data, boolean logFailures) {
         try {
             URL url = new URL(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections/"
                     + collectionId + "/documents/" + documentId);
@@ -555,9 +968,32 @@ public class AppWriteLink {
                 os.write(bytes);
             }
             int code = connection.getResponseCode();
-            return code >= 200 && code < 300;
-        } catch (Exception e) {
+            if (code >= 200 && code < 300) {
+                // يجب استهلاك جسم الاستجابة وإلا قد يفسد طلب HTTP التالي على نفس الاتصال (مثلاً PATCH التفاصيل بعد الاسم).
+                discardSuccessResponseBody(connection);
+                return true;
+            }
+            lastDatabaseWriteError = readErrorResponse(connection);
+            if (logFailures) {
+                Log.e(TAG, "patchDocument HTTP " + code + " collection=" + collectionId + " doc=" + documentId + " → " + lastDatabaseWriteError);
+            }
             return false;
+        } catch (Exception e) {
+            lastDatabaseWriteError = e.getMessage() != null ? e.getMessage() : e.toString();
+            if (logFailures) {
+                Log.e(TAG, "patchDocument exception", e);
+            }
+            return false;
+        }
+    }
+
+    private static void discardSuccessResponseBody(HttpURLConnection connection) {
+        try {
+            InputStream in = connection.getInputStream();
+            if (in != null) {
+                readAllStream(in);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -568,24 +1004,67 @@ public class AppWriteLink {
         if (userId == null || userId.isEmpty()) {
             return new OperationResult<>(false, "معرف المستخدم فارغ");
         }
+        lastDatabaseWriteError = "";
         Map<String, Object> map = profile.toDataMap();
-        map.put("userId", userId);
+        // معرف المستخدم هو documentId في المسار؛ حقل userId داخل data يسبب خطأ إن لم يُعرَّف في المخطط.
         OperationResult<UserProfile> existing = fetchUserProfile(userId);
         if (!existing.success) {
             return existing;
         }
         if ("__missing__".equals(existing.message)) {
-            boolean ok = saveDocument(USER_PROFILES_COLLECTION_ID, USER_PROFILES_COLLECTION_ID, userId, map);
+            String col = profilesCollectionId();
+            boolean ok = saveDocument(col, col, userId, map);
+            if (!ok && lastDatabaseWriteError != null && lastDatabaseWriteError.contains("collection_not_found")) {
+                invalidateProfilesCollectionCache();
+                col = profilesCollectionId();
+                ok = saveDocument(col, col, userId, map);
+            }
             if (!ok) {
-                return new OperationResult<>(false, "فشل إنشاء البروفايل. أنشئ في Appwrite مجموعة user_profiles بالحقول: firstName, lastName, birthDate, email, phone, avatarFileId.");
+                String detail = shortErrorForUi(lastDatabaseWriteError);
+                String hint = "";
+                if (lastDatabaseWriteError != null && lastDatabaseWriteError.contains("collection_not_found")) {
+                    hint = " راجع Logcat لقائمة المجموعات أو عيّن appwrite_user_profiles_collection_id في appwrite_ids.xml.";
+                }
+                return new OperationResult<>(false,
+                        "فشل إنشاء البروفايل." + detail + hint
+                                + " الحقول المتوقعة: firstName, lastName, birthDate, email, phone, avatarFileId.");
             }
             return new OperationResult<>(true, "تم الحفظ", profile);
         }
-        boolean updated = patchDocument(USER_PROFILES_COLLECTION_ID, userId, map);
+        String colUp = profilesCollectionId();
+        boolean updated = patchDocument(colUp, userId, map);
+        if (!updated && lastDatabaseWriteError != null && lastDatabaseWriteError.contains("collection_not_found")) {
+            invalidateProfilesCollectionCache();
+            colUp = profilesCollectionId();
+            updated = patchDocument(colUp, userId, map);
+        }
         if (!updated) {
-            return new OperationResult<>(false, "فشل تحديث البروفايل");
+            String detail = shortErrorForUi(lastDatabaseWriteError);
+            return new OperationResult<>(false, "فشل تحديث البروفايل." + detail);
         }
         return new OperationResult<>(true, "تم التحديث", profile);
+    }
+
+    private static String shortErrorForUi(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        String t = raw.trim().replace('\n', ' ');
+        if (t.length() > 220) {
+            t = t.substring(0, 220) + "…";
+        }
+        return " (" + t + ")";
+    }
+
+    /**
+     * رابط REST لتحميل ملف من التخزين (مناسب لحقل imageUrl عند ربطه بصورة الملف الشخصي).
+     */
+    public String storageFileDownloadUrl(String fileId) {
+        if (fileId == null || fileId.isEmpty()) {
+            return "";
+        }
+        return BASE_URL + "/storage/buckets/" + MAIN_STORAGE_BUCKET_ID + "/files/" + fileId
+                + "/download?project=" + PROJECT_ID;
     }
 
     /**
@@ -1570,9 +2049,15 @@ public class AppWriteLink {
             int responseCode = connection.getResponseCode();
             
             if (responseCode >= 200 && responseCode < 300) {
+                discardSuccessResponseBody(connection);
                 return true;
             } else {
                 String errorResponse = readErrorResponse(connection);
+                lastDatabaseWriteError = errorResponse;
+                Log.e(TAG, "saveDocument HTTP " + responseCode + " collection=" + collectionId + " docId=" + documentId + " → " + errorResponse);
+                if (errorResponse.contains("collection_not_found")) {
+                    Log.e(TAG, "عدّل appwrite_user_profiles_collection_id في res/values/appwrite_ids.xml إلى $id المجموعة من Appwrite Console.");
+                }
                 
                 // إصلاح schema errors: محاولة أخرى بدون schema validation
                 if (errorResponse.contains("Unknown attribute") || errorResponse.contains("document_invalid_structure")) {
@@ -1582,6 +2067,8 @@ public class AppWriteLink {
                 return false;
             }
         } catch (Exception e) {
+            lastDatabaseWriteError = e.getMessage() != null ? e.getMessage() : e.toString();
+            Log.e(TAG, "saveDocument exception collection=" + collectionId, e);
             return false;
         }
     }
@@ -1637,9 +2124,13 @@ public class AppWriteLink {
                 return true;
             } else {
                 String errorResponse = readErrorResponse(connection);
+                lastDatabaseWriteError = errorResponse;
+                Log.e(TAG, "saveWithoutSchemaValidation HTTP " + responseCode + " → " + errorResponse);
                 return false;
             }
         } catch (Exception e) {
+            lastDatabaseWriteError = e.getMessage() != null ? e.getMessage() : e.toString();
+            Log.e(TAG, "saveWithoutSchemaValidation exception", e);
             return false;
         }
     }
@@ -2274,6 +2765,10 @@ public class AppWriteLink {
                     appwriteType = "string";
                     size = type.equalsIgnoreCase("url") ? 500 : 255;
                     break;
+                case "longtext":
+                    appwriteType = "string";
+                    size = 8192;
+                    break;
                 case "number":
                 case "decimal":
                 case "double":
@@ -2294,7 +2789,10 @@ public class AppWriteLink {
                 default:
                     appwriteType = "string";
             }
-            
+            if ("details".equals(name) && "string".equals(appwriteType)) {
+                size = Math.max(size, 8192);
+            }
+
             // إصلاح API endpoint للـ attributes في Appwrite v1.8.0
             // الـ endpoint الصحيح: POST /databases/{databaseId}/collections/{collectionId}/attributes/{type}
             String endpoint;
@@ -2585,5 +3083,410 @@ public class AppWriteLink {
         } catch (Exception e) {
         }
         return null;
+    }
+
+    /*
+     * ——— lessonstack ———
+     * مواضيع الدروس وأحداثها في قاعدتين منفصلتين في نفس مشروع Appwrite.
+     * - lesson_subjects: مستند لكل موضوع (مالك، اسم، وصف، لون، ترتيب عرض).
+     * - subject_activities: مستند لكل حدث (نص/صورة/صوت) مرتبط بـ subjectId؛ fileId يشير لملف في التخزين عند الحاجة.
+     * السلاسل SCHEMA_* هي صيغة داخلية لـ ensureTableExists (اسم_النوع:مطلوب:مفتاح_فريد...) وليست JSON لـ Appwrite مباشرة.
+     */
+
+    private static final String SCHEMA_LESSON_SUBJECTS =
+            "userId:string:true:userId,name:string:true:name,details:longtext:false:details,colorHex:string:false:colorHex,sortOrder:integer:false:sortOrder";
+
+    /**
+     * مجموعات Appwrite القديمة قد تُنشأ بدون سمة {@code details}؛ الخادم يردّ بـ document_invalid_structure.
+     */
+    private static boolean errorIndicatesUnknownDetailsAttribute(String err) {
+        if (err == null || err.isEmpty()) {
+            return false;
+        }
+        return err.contains("Unknown attribute") && err.contains("details");
+    }
+    private static final String SCHEMA_SUBJECT_ACTIVITIES =
+            "userId:string:true:userId,subjectId:string:true:subjectId,type:string:true:type,"
+                    + "title:string:false:title,textContent:string:false:textContent,fileId:string:false:fileId";
+
+    private String lessonSubjectsCollectionId() {
+        return context.getString(R.string.appwrite_lesson_subjects_collection_id).trim();
+    }
+
+    private String subjectActivitiesCollectionId() {
+        return context.getString(R.string.appwrite_subject_activities_collection_id).trim();
+    }
+
+    /**
+     * يضمن وجود مجموعتي lesson_subjects و subject_activities (إنشاء تلقائي عند الحاجة).
+     */
+    public void ensureLessonstackCollections() {
+        String sCol = lessonSubjectsCollectionId();
+        String aCol = subjectActivitiesCollectionId();
+        if (!tableExists("lesson_subjects", sCol)) {
+            ensureTableExists("lesson_subjects", sCol, SCHEMA_LESSON_SUBJECTS);
+        }
+        if (!tableExists("subject_activities", aCol)) {
+            ensureTableExists("subject_activities", aCol, SCHEMA_SUBJECT_ACTIVITIES);
+        }
+    }
+
+    private OperationResult<String> httpGetDocumentsJson(String collectionId, List<String> queries) {
+        try {
+            StringBuilder url = new StringBuilder(BASE_URL + "/databases/" + MAIN_DATABASE_ID + "/collections/"
+                    + collectionId + "/documents");
+            if (queries != null && !queries.isEmpty()) {
+                url.append("?");
+                for (int i = 0; i < queries.size(); i++) {
+                    if (i > 0) {
+                        url.append("&");
+                    }
+                    url.append("queries[]=").append(
+                            URLEncoder.encode(queries.get(i), StandardCharsets.UTF_8.name()).replace("+", "%20"));
+                }
+            }
+            HttpURLConnection connection = (HttpURLConnection) new URL(url.toString()).openConnection();
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("X-Appwrite-Project", PROJECT_ID);
+            connection.setRequestProperty("X-Appwrite-Key", getApiKey());
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(15000);
+            int code = connection.getResponseCode();
+            if (code != 200) {
+                return new OperationResult<>(false, readErrorResponse(connection));
+            }
+            return new OperationResult<>(true, "ok", readAllStream(connection.getInputStream()));
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    /**
+     * استعلام {@code equal} بصيغة JSON كما يتوقعها Appwrite/Utopia {@code Query::parse()}
+     * (الصيغة النصية القديمة {@code equal("a",["x"])} تعطي general_query_invalid على السحابة الحديثة).
+     */
+    private static String queryEqualStringField(String attribute, String value) {
+        JsonObject q = new JsonObject();
+        q.addProperty("method", "equal");
+        q.addProperty("attribute", attribute != null ? attribute : "");
+        JsonArray vals = new JsonArray();
+        vals.add(value != null ? value : "");
+        q.add("values", vals);
+        return q.toString();
+    }
+
+    private static int parseSortOrder(JsonObject attrs, JsonObject root) {
+        int n = coalesceIntField(attrs, root, "sortOrder", 0);
+        if (n != 0) {
+            return n;
+        }
+        for (JsonObject o : new JsonObject[]{attrs, root}) {
+            if (o == null || !o.has("sortOrder") || o.get("sortOrder").isJsonNull()) {
+                continue;
+            }
+            try {
+                JsonElement el = o.get("sortOrder");
+                if (el.isJsonPrimitive()) {
+                    if (el.getAsJsonPrimitive().isNumber()) {
+                        return el.getAsJsonPrimitive().getAsInt();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private LessonSubject parseLessonSubject(JsonObject doc) {
+        LessonSubject s = new LessonSubject();
+        if (doc == null) {
+            return s;
+        }
+        s.id = jsonStringField(doc, "$id");
+        JsonObject p = extractDocumentPayloadObject(doc);
+        s.userId = coalesceString(p, doc, "userId", "user_id");
+        s.name = coalesceString(p, doc, "name");
+        s.details = coalesceString(p, doc, "details", "detail", "description");
+        s.colorHex = coalesceString(p, doc, "colorHex", "color_hex");
+        if (s.colorHex.isEmpty()) {
+            s.colorHex = "#FFFFFF";
+        }
+        s.sortOrder = parseSortOrder(p, doc);
+        return s;
+    }
+
+    private SubjectActivityEntry parseSubjectActivity(JsonObject doc) {
+        SubjectActivityEntry e = new SubjectActivityEntry();
+        if (doc == null) {
+            return e;
+        }
+        e.id = jsonStringField(doc, "$id");
+        JsonObject p = extractDocumentPayloadObject(doc);
+        e.userId = coalesceString(p, doc, "userId", "user_id");
+        e.subjectId = coalesceString(p, doc, "subjectId", "subject_id");
+        e.type = coalesceString(p, doc, "type");
+        if (e.type.isEmpty()) {
+            e.type = SubjectActivityEntry.TYPE_NOTE;
+        }
+        e.title = coalesceString(p, doc, "title");
+        e.textContent = coalesceString(p, doc, "textContent", "text_content");
+        e.fileId = coalesceString(p, doc, "fileId", "file_id");
+        String ca = jsonStringField(doc, "$createdAt");
+        if (ca.isEmpty()) {
+            ca = coalesceString(p, doc, "$createdAt", "createdAt");
+        }
+        e.createdAtMs = parseAppwriteInstantMillis(ca);
+        return e;
+    }
+
+    private static long parseAppwriteInstantMillis(String iso) {
+        if (iso == null || iso.isEmpty()) {
+            return 0L;
+        }
+        try {
+            return Instant.parse(iso).toEpochMilli();
+        } catch (DateTimeParseException ignored) {
+            return 0L;
+        }
+    }
+
+    public OperationResult<ArrayList<LessonSubject>> listLessonSubjects(String userId) {
+        try {
+            if (userId == null || userId.isEmpty()) {
+                return new OperationResult<>(false, "userId فارغ");
+            }
+            ensureLessonstackCollections();
+            String col = lessonSubjectsCollectionId();
+            if (!tableExists("lesson_subjects", col)) {
+                Log.w(TAG, "listLessonSubjects: tableExists=false for collection " + col + " — محاولة الجلب على أي حال");
+            }
+            List<String> q = new ArrayList<>();
+            q.add(queryEqualStringField("userId", userId));
+            OperationResult<String> raw = httpGetDocumentsJson(col, q);
+            boolean filterUserIdLocally = false;
+            if (!raw.success || raw.data == null) {
+                Log.e(TAG, "listLessonSubjects query failed: " + raw.message + " — إعادة المحاولة بدون استعلام");
+                raw = httpGetDocumentsJson(col, Collections.emptyList());
+                filterUserIdLocally = true;
+            }
+            if (!raw.success || raw.data == null) {
+                return new OperationResult<>(false, raw.message != null ? raw.message : "فشل الجلب");
+            }
+            JsonObject root = gson.fromJson(raw.data, JsonObject.class);
+            ArrayList<LessonSubject> list = new ArrayList<>();
+            if (root != null && root.has("documents") && root.get("documents").isJsonArray()) {
+                for (JsonElement el : root.getAsJsonArray("documents")) {
+                    if (el.isJsonObject()) {
+                        LessonSubject s = parseLessonSubject(el.getAsJsonObject());
+                        if (!filterUserIdLocally || userId.equals(s.userId)) {
+                            list.add(s);
+                        }
+                    }
+                }
+            }
+            list.sort(Comparator.comparingInt(a -> a.sortOrder));
+            return new OperationResult<>(true, "ok", list);
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    public OperationResult<LessonSubject> createLessonSubject(String userId, String name, String colorHex, String details) {
+        try {
+            if (userId == null || userId.isEmpty() || name == null || name.trim().isEmpty()) {
+                return new OperationResult<>(false, "اسم الموضوع مطلوب");
+            }
+            ensureLessonstackCollections();
+            String col = lessonSubjectsCollectionId();
+            OperationResult<ArrayList<LessonSubject>> existing = listLessonSubjects(userId);
+            int nextOrder = 0;
+            if (existing.success && existing.data != null) {
+                for (LessonSubject ls : existing.data) {
+                    if (ls.sortOrder >= nextOrder) {
+                        nextOrder = ls.sortOrder + 1;
+                    }
+                }
+            }
+            String docId = UUID.randomUUID().toString();
+            String det = details != null ? details.trim() : "";
+            Map<String, Object> data = new HashMap<>();
+            data.put("userId", userId);
+            data.put("name", name.trim());
+            data.put("colorHex", colorHex != null && !colorHex.isEmpty() ? colorHex : "#FFFFFF");
+            data.put("sortOrder", nextOrder);
+            boolean ok = saveDocument("lesson_subjects", col, docId, data);
+            if (!ok) {
+                return new OperationResult<>(false, lastDatabaseWriteError != null ? lastDatabaseWriteError : "فشل الحفظ");
+            }
+            if (!det.isEmpty()) {
+                Map<String, Object> detOnly = new HashMap<>();
+                detOnly.put("details", det);
+                if (!patchDocument(col, docId, detOnly, false)) {
+                    if (errorIndicatesUnknownDetailsAttribute(lastDatabaseWriteError)) {
+                        Log.d(TAG, "createLessonSubject: no \"details\" attribute on lesson_subjects — add longtext \"details\" in Appwrite to persist notes");
+                    } else {
+                        return new OperationResult<>(false, lastDatabaseWriteError != null ? lastDatabaseWriteError : "فشل حفظ التفاصيل");
+                    }
+                }
+            }
+            LessonSubject s = new LessonSubject();
+            s.id = docId;
+            s.userId = userId;
+            s.name = name.trim();
+            s.details = det;
+            s.colorHex = data.get("colorHex").toString();
+            s.sortOrder = nextOrder;
+            return new OperationResult<>(true, "ok", s);
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    public OperationResult<Void> patchLessonSubjectSortOrder(String documentId, int sortOrder) {
+        try {
+            String col = lessonSubjectsCollectionId();
+            Map<String, Object> m = new HashMap<>();
+            m.put("sortOrder", sortOrder);
+            if (patchDocument(col, documentId, m)) {
+                return new OperationResult<>(true, "ok");
+            }
+            return new OperationResult<>(false, lastDatabaseWriteError);
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    public OperationResult<Void> patchLessonSubject(String documentId, String name, String colorHex, String details) {
+        try {
+            lastDatabaseWriteError = "";
+            if (documentId == null || documentId.isEmpty()) {
+                return new OperationResult<>(false, "معرف الموضوع فارغ");
+            }
+            String col = lessonSubjectsCollectionId();
+            Map<String, Object> core = new HashMap<>();
+            core.put("name", name != null ? name.trim() : "");
+            core.put("colorHex", colorHex != null && !colorHex.isEmpty() ? colorHex : "#FFFFFF");
+            if (!patchDocument(col, documentId, core)) {
+                return new OperationResult<>(false, lastDatabaseWriteError != null ? lastDatabaseWriteError : "فشل التحديث");
+            }
+            String det = details != null ? details.trim() : "";
+            Map<String, Object> detOnly = new HashMap<>();
+            detOnly.put("details", det);
+            if (!patchDocument(col, documentId, detOnly, false)) {
+                if (!errorIndicatesUnknownDetailsAttribute(lastDatabaseWriteError)) {
+                    return new OperationResult<>(false, lastDatabaseWriteError != null ? lastDatabaseWriteError : "فشل التحديث");
+                }
+                Log.d(TAG, "patchLessonSubject: no \"details\" on lesson_subjects — name/color saved; add attribute in Appwrite for notes");
+            }
+            return new OperationResult<>(true, "ok");
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    /**
+     * يحذف جميع أحداث الموضوع ثم مستند الموضوع.
+     */
+    public OperationResult<Void> deleteLessonSubjectCascade(String subjectId) {
+        try {
+            if (subjectId == null || subjectId.isEmpty()) {
+                return new OperationResult<>(false, "معرف الموضوع فارغ");
+            }
+            OperationResult<ArrayList<SubjectActivityEntry>> acts = listSubjectActivities(subjectId);
+            if (acts.success && acts.data != null) {
+                for (SubjectActivityEntry e : acts.data) {
+                    if (e.id != null && !e.id.isEmpty()) {
+                        deleteSubjectActivity(e.id);
+                    }
+                }
+            }
+            String col = lessonSubjectsCollectionId();
+            return deleteData("lesson_subjects", subjectId, col);
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    public OperationResult<ArrayList<SubjectActivityEntry>> listSubjectActivities(String subjectId) {
+        try {
+            if (subjectId == null || subjectId.isEmpty()) {
+                return new OperationResult<>(false, "subjectId فارغ");
+            }
+            String col = subjectActivitiesCollectionId();
+            if (!tableExists("subject_activities", col)) {
+                Log.w(TAG, "listSubjectActivities: tableExists=false for " + col);
+            }
+            List<String> q = new ArrayList<>();
+            q.add(queryEqualStringField("subjectId", subjectId));
+            OperationResult<String> raw = httpGetDocumentsJson(col, q);
+            boolean filterSubjectLocally = false;
+            if (!raw.success || raw.data == null) {
+                Log.e(TAG, "listSubjectActivities query failed: " + raw.message + " — إعادة المحاولة بدون استعلام");
+                raw = httpGetDocumentsJson(col, Collections.emptyList());
+                filterSubjectLocally = true;
+            }
+            if (!raw.success || raw.data == null) {
+                return new OperationResult<>(false, raw.message != null ? raw.message : "فشل الجلب");
+            }
+            JsonObject root = gson.fromJson(raw.data, JsonObject.class);
+            ArrayList<SubjectActivityEntry> list = new ArrayList<>();
+            if (root != null && root.has("documents") && root.get("documents").isJsonArray()) {
+                for (JsonElement el : root.getAsJsonArray("documents")) {
+                    if (el.isJsonObject()) {
+                        SubjectActivityEntry e = parseSubjectActivity(el.getAsJsonObject());
+                        if (!filterSubjectLocally || subjectId.equals(e.subjectId)) {
+                            list.add(e);
+                        }
+                    }
+                }
+            }
+            // الأحدث أولاً (وقت الإنشاء ثم معرف المستند تنازلياً)
+            list.sort(Comparator
+                    .<SubjectActivityEntry>comparingLong(a -> a.createdAtMs > 0 ? a.createdAtMs : 0L)
+                    .reversed()
+                    .thenComparing((a, b) -> b.id.compareTo(a.id)));
+            return new OperationResult<>(true, "ok", list);
+        } catch (Exception e) {
+            return new OperationResult<>(false, e.getMessage());
+        }
+    }
+
+    public OperationResult<SubjectActivityEntry> createSubjectActivity(
+            String userId, String subjectId, String type, String title, String textContent, String fileId) {
+        try {
+            if (userId == null || subjectId == null || subjectId.isEmpty()) {
+                return new OperationResult<>(false, "بيانات ناقصة");
+            }
+            ensureLessonstackCollections();
+            String col = subjectActivitiesCollectionId();
+            String docId = UUID.randomUUID().toString();
+            Map<String, Object> data = new HashMap<>();
+            data.put("userId", userId);
+            data.put("subjectId", subjectId);
+            data.put("type", type != null ? type : SubjectActivityEntry.TYPE_NOTE);
+            data.put("title", title != null ? title : "");
+            data.put("textContent", textContent != null ? textContent : "");
+            data.put("fileId", fileId != null ? fileId : "");
+            boolean ok = saveDocument("subject_activities", col, docId, data);
+            if (!ok) {
+                return new OperationResult<>(false, lastDatabaseWriteError != null ? lastDatabaseWriteError : "فشل الحفظ");
+            }
+            SubjectActivityEntry e = new SubjectActivityEntry();
+            e.id = docId;
+            e.userId = userId;
+            e.subjectId = subjectId;
+            e.type = (String) data.get("type");
+            e.title = (String) data.get("title");
+            e.textContent = (String) data.get("textContent");
+            e.fileId = (String) data.get("fileId");
+            e.createdAtMs = System.currentTimeMillis();
+            return new OperationResult<>(true, "ok", e);
+        } catch (Exception ex) {
+            return new OperationResult<>(false, ex.getMessage());
+        }
+    }
+
+    public OperationResult<Void> deleteSubjectActivity(String documentId) {
+        return deleteData("subject_activities", documentId, subjectActivitiesCollectionId());
     }
 }

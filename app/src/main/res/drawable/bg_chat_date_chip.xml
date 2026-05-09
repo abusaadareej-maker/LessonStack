@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- خلفية شريحة تاريخ المحادثة بين مجموعات الأحداث. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#E8F4F3" />
+    <corners android:radius="8dp" />
+</shape>
